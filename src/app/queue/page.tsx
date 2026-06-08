@@ -3,11 +3,6 @@
 import { useState } from 'react'
 import type { QueueItem, MessageStatus, MessageCategory } from '@/types'
 
-// ────────────────────────────────────────────────────────────
-// Dane przykładowe — pozwalają zobaczyć jak wygląda gotowy UI
-// zanim zaimplementujesz endpoint /api/classify.
-// Możesz je zastąpić lub rozszerzyć według potrzeb.
-// ────────────────────────────────────────────────────────────
 const SEED_ITEMS: QueueItem[] = [
   {
     id: '1',
@@ -46,9 +41,6 @@ const SEED_ITEMS: QueueItem[] = [
   },
 ]
 
-// ────────────────────────────────────────────────────────────
-// Kolory etykiet — możesz dostosować
-// ────────────────────────────────────────────────────────────
 const CATEGORY_STYLES: Record<MessageCategory, string> = {
   zamówienie: 'bg-emerald-900/40 text-emerald-400 border border-emerald-700/40',
   pytanie: 'bg-blue-900/40 text-blue-400 border border-blue-700/40',
@@ -62,51 +54,143 @@ const PRIORITY_DOT: Record<string, string> = {
   low: 'bg-zinc-500',
 }
 
-// ────────────────────────────────────────────────────────────
-// QueuePage — główny komponent
-//
-// TODO (krok 2): Zaimplementuj kolejkę weryfikacji.
-//
-// Minimalne wymagania:
-//   ✅ Lista wiadomości z oryginałem + draft AI
-//   ✅ Przyciski: Zatwierdź / Edytuj / Odrzuć
-//   ✅ Zmiana statusu (pending → approved / rejected)
-//   ✅ Filtrowanie po kategorii
-//
-// SEED_ITEMS powyżej pokazują oczekiwaną strukturę danych.
-// Możesz też podłączyć formularz który wywołuje POST /api/classify
-// i dodaje wynik do kolejki — to dobry punkt na własną funkcję (krok 3).
-// ────────────────────────────────────────────────────────────
-
 export default function QueuePage() {
   const [items, setItems] = useState<QueueItem[]>(SEED_ITEMS)
   const [filter, setFilter] = useState<MessageCategory | 'all'>('all')
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editValue, setEditValue] = useState('')
 
-  // TODO: Zaimplementuj logikę akcji
-  function handleAction(_id: string, _action: MessageStatus) {
-    // Wskazówka: użyj setItems z map() — nie mutuj tablicy bezpośrednio
+  // --- Step 3: add-message form state ---
+  const [showForm, setShowForm] = useState(false)
+  const [formMessage, setFormMessage] = useState('')
+  const [formCompany, setFormCompany] = useState('')
+  const [formLoading, setFormLoading] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
+
+  function handleAction(id: string, action: MessageStatus) {
+    setItems((prev) => prev.map((item) => (item.id === id ? { ...item, status: action } : item)))
+    if (editingId === id) setEditingId(null)
   }
 
-  // TODO: Zaimplementuj edycję draft_reply
-  function handleEditReply(_id: string, _newReply: string) {
-    // Wskazówka: j.w.
+  function handleEditReply(id: string, newReply: string) {
+    setItems((prev) => prev.map((item) => (item.id === id ? { ...item, draft_reply: newReply } : item)))
+  }
+
+  function startEdit(item: QueueItem) {
+    setEditingId(item.id)
+    setEditValue(item.draft_reply)
+  }
+
+  function saveEdit(id: string) {
+    handleEditReply(id, editValue)
+    setEditingId(null)
+  }
+
+  async function handleAddMessage(e: React.FormEvent) {
+    e.preventDefault()
+    if (!formMessage.trim() || !formCompany.trim()) return
+    setFormLoading(true)
+    setFormError(null)
+    try {
+      const res = await fetch('/api/classify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: formMessage.trim(), company: formCompany.trim() }),
+      })
+      if (!res.ok) {
+        const err = await res.json() as { error: string }
+        throw new Error(err.error ?? 'Błąd API')
+      }
+      const data = await res.json() as Omit<QueueItem, 'id' | 'message' | 'company' | 'status' | 'created_at'>
+      const newItem: QueueItem = {
+        id: crypto.randomUUID(),
+        message: formMessage.trim(),
+        company: formCompany.trim(),
+        status: 'pending',
+        created_at: new Date().toISOString(),
+        ...data,
+      }
+      setItems((prev) => [newItem, ...prev])
+      setFormMessage('')
+      setFormCompany('')
+      setShowForm(false)
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Nieznany błąd')
+    } finally {
+      setFormLoading(false)
+    }
   }
 
   const visible = filter === 'all' ? items : items.filter((i) => i.category === filter)
-  const pending = items.filter((i) => i.status === 'pending').length
+  const countPending = items.filter((i) => i.status === 'pending').length
+  const countApproved = items.filter((i) => i.status === 'approved').length
+  const countRejected = items.filter((i) => i.status === 'rejected').length
 
   return (
     <main className="min-h-screen p-8 max-w-4xl mx-auto">
-      {/* ── Header ─────────────────────────── */}
-      <div className="mb-8">
+      {/* Header */}
+      <div className="mb-6">
         <p className="text-xs uppercase tracking-widest text-zinc-500 mb-1">Cliqy Studio</p>
-        <h1 className="text-2xl font-bold text-zinc-100">Panel weryfikacji</h1>
-        <p className="text-zinc-400 mt-1 text-sm">
-          {pending} oczekujących · {items.length} łącznie
-        </p>
+        <div className="flex items-center justify-between gap-4 flex-wrap">
+          <h1 className="text-2xl font-bold text-zinc-100">Panel weryfikacji</h1>
+          <button
+            onClick={() => { setShowForm((v) => !v); setFormError(null) }}
+            className="px-4 py-2 rounded-lg text-xs font-medium bg-white text-black hover:bg-zinc-200 transition-colors"
+          >
+            {showForm ? '✕ Anuluj' : '+ Dodaj wiadomość'}
+          </button>
+        </div>
+
+        {/* Stats */}
+        <div className="flex gap-4 mt-3 flex-wrap">
+          <span className="text-xs text-zinc-400">
+            <span className="font-semibold text-amber-400">{countPending}</span> oczekujących
+          </span>
+          <span className="text-xs text-zinc-400">
+            <span className="font-semibold text-emerald-400">{countApproved}</span> zatwierdzonych
+          </span>
+          <span className="text-xs text-zinc-400">
+            <span className="font-semibold text-red-400">{countRejected}</span> odrzuconych
+          </span>
+          <span className="text-xs text-zinc-600">{items.length} łącznie</span>
+        </div>
       </div>
 
-      {/* ── Filtr kategorii ────────────────── */}
+      {/* Add-message form (Step 3) */}
+      {showForm && (
+        <form
+          onSubmit={handleAddMessage}
+          className="mb-6 rounded-xl border p-5 flex flex-col gap-3"
+          style={{ background: 'var(--card)', borderColor: 'var(--border)' }}
+        >
+          <p className="text-sm font-medium text-zinc-300">Nowa wiadomość do klasyfikacji</p>
+          <input
+            className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-zinc-500"
+            placeholder="Firma (np. Sklep meblowy Premium)"
+            value={formCompany}
+            onChange={(e) => setFormCompany(e.target.value)}
+            disabled={formLoading}
+          />
+          <textarea
+            className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-zinc-500 resize-none"
+            placeholder="Treść wiadomości od klienta…"
+            rows={3}
+            value={formMessage}
+            onChange={(e) => setFormMessage(e.target.value)}
+            disabled={formLoading}
+          />
+          {formError && <p className="text-xs text-red-400">{formError}</p>}
+          <button
+            type="submit"
+            disabled={formLoading || !formMessage.trim() || !formCompany.trim()}
+            className="self-start px-4 py-2 rounded-lg text-xs font-medium bg-white text-black hover:bg-zinc-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {formLoading ? 'Klasyfikuję…' : 'Klasyfikuj i dodaj do kolejki'}
+          </button>
+        </form>
+      )}
+
+      {/* Category filter */}
       <div className="flex gap-2 mb-6 flex-wrap">
         {(['all', 'zamówienie', 'pytanie', 'reklamacja', 'spam'] as const).map((cat) => (
           <button
@@ -123,7 +207,7 @@ export default function QueuePage() {
         ))}
       </div>
 
-      {/* ── Lista elementów ────────────────── */}
+      {/* Message list */}
       <div className="flex flex-col gap-4">
         {visible.length === 0 && (
           <p className="text-zinc-500 text-sm py-12 text-center">Brak elementów w tej kategorii.</p>
@@ -132,12 +216,10 @@ export default function QueuePage() {
         {visible.map((item) => (
           <article
             key={item.id}
-            className={`rounded-xl border p-5 transition-opacity ${
-              item.status !== 'pending' ? 'opacity-50' : ''
-            }`}
+            className={`rounded-xl border p-5 transition-opacity ${item.status !== 'pending' ? 'opacity-50' : ''}`}
             style={{ background: 'var(--card)', borderColor: 'var(--border)' }}
           >
-            {/* Nagłówek karty */}
+            {/* Card header */}
             <div className="flex items-start justify-between gap-4 mb-3">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${CATEGORY_STYLES[item.category]}`}>
@@ -154,34 +236,76 @@ export default function QueuePage() {
               </span>
             </div>
 
-            {/* Wiadomość klienta */}
+            {/* Client message */}
             <div className="mb-3">
               <p className="text-xs text-zinc-500 uppercase tracking-wider mb-1">Wiadomość</p>
               <p className="text-sm text-zinc-200">{item.message}</p>
             </div>
 
-            {/* Draft AI */}
+            {/* AI draft */}
             <div className="mb-4 p-3 rounded-lg bg-zinc-900/60 border border-zinc-800">
               <p className="text-xs text-zinc-500 uppercase tracking-wider mb-1">
                 Draft AI · {Math.round(item.confidence * 100)}% pewności
               </p>
-              {/* TODO: Zamień na <textarea> z edycją */}
-              <p className="text-sm text-zinc-300">{item.draft_reply}</p>
+              {editingId === item.id ? (
+                <textarea
+                  className="w-full bg-zinc-900 border border-zinc-600 rounded-lg px-3 py-2 text-sm text-zinc-200 focus:outline-none focus:border-zinc-400 resize-none"
+                  rows={3}
+                  value={editValue}
+                  onChange={(e) => setEditValue(e.target.value)}
+                  autoFocus
+                />
+              ) : (
+                <p className="text-sm text-zinc-300">{item.draft_reply}</p>
+              )}
             </div>
 
-            {/* Akcje */}
+            {/* Actions */}
             {item.status === 'pending' && (
-              <div className="flex gap-2">
-                {/* TODO: Podłącz do handleAction */}
-                <button className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-900/40 text-emerald-400 border border-emerald-700/40 hover:bg-emerald-800/50 transition-colors">
-                  ✅ Zatwierdź
-                </button>
-                <button className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 text-zinc-300 border border-zinc-700 hover:bg-zinc-700 transition-colors">
-                  ✏️ Edytuj
-                </button>
-                <button className="px-3 py-1.5 rounded-lg text-xs font-medium bg-red-900/40 text-red-400 border border-red-700/40 hover:bg-red-800/50 transition-colors">
-                  ❌ Odrzuć
-                </button>
+              <div className="flex gap-2 flex-wrap">
+                {editingId === item.id ? (
+                  <>
+                    <button
+                      onClick={() => saveEdit(item.id)}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-900/40 text-emerald-400 border border-emerald-700/40 hover:bg-emerald-800/50 transition-colors"
+                    >
+                      ✅ Zatwierdź po edycji
+                    </button>
+                    <button
+                      onClick={() => { saveEdit(item.id); handleAction(item.id, 'approved') }}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-900/40 text-emerald-400 border border-emerald-700/40 hover:bg-emerald-800/50 transition-colors"
+                    >
+                      ✅ Zapisz i zatwierdź
+                    </button>
+                    <button
+                      onClick={() => setEditingId(null)}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 text-zinc-400 border border-zinc-700 hover:bg-zinc-700 transition-colors"
+                    >
+                      Anuluj
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => handleAction(item.id, 'approved')}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-900/40 text-emerald-400 border border-emerald-700/40 hover:bg-emerald-800/50 transition-colors"
+                    >
+                      ✅ Zatwierdź
+                    </button>
+                    <button
+                      onClick={() => startEdit(item)}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 text-zinc-300 border border-zinc-700 hover:bg-zinc-700 transition-colors"
+                    >
+                      ✏️ Edytuj
+                    </button>
+                    <button
+                      onClick={() => handleAction(item.id, 'rejected')}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-red-900/40 text-red-400 border border-red-700/40 hover:bg-red-800/50 transition-colors"
+                    >
+                      ❌ Odrzuć
+                    </button>
+                  </>
+                )}
               </div>
             )}
 

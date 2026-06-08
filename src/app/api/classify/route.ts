@@ -2,49 +2,55 @@ import { NextResponse } from 'next/server'
 import OpenAI from 'openai'
 import type { ClassifyRequest, ClassifyResponse } from '@/types'
 
-// Model i limit tokenów są zablokowane — nie zmieniaj tych stałych.
 const MODEL = 'gpt-4o-mini' as const
 const MAX_TOKENS = 300
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
 
-// ────────────────────────────────────────────────────────────
-// POST /api/classify
-//
-// Wejście (body JSON):
-//   { message: string, company: string }
-//
-// Wyjście (JSON):
-//   {
-//     category:    "zamówienie" | "pytanie" | "reklamacja" | "spam"
-//     priority:    "high" | "medium" | "low"
-//     draft_reply: string  — gotowy szkic odpowiedzi po polsku
-//     confidence:  number  — 0–1, pewność klasyfikacji
-//   }
-//
-// TODO: Zaimplementuj ten endpoint.
-//
-// Wskazówki:
-//   - Wywołaj openai.chat.completions.create() używając stałych MODEL i MAX_TOKENS
-//   - Poproś model o odpowiedź w formacie JSON (response_format lub system prompt)
-//   - draft_reply powinien być w tonie pasującym do firmy i kategorii
-//   - Zwróć 400 gdy message lub company jest pusty
-// ────────────────────────────────────────────────────────────
-
 export async function POST(req: Request): Promise<NextResponse<ClassifyResponse | { error: string }>> {
   const body: ClassifyRequest = await req.json()
 
-  // TODO: Walidacja wejścia
-  // if (!body.message || !body.company) { ... }
+  if (!body.message?.trim() || !body.company?.trim()) {
+    return NextResponse.json({ error: 'Pola "message" i "company" są wymagane.' }, { status: 400 })
+  }
 
-  // TODO: Wywołaj OpenAI API używając MODEL i MAX_TOKENS
-  // const completion = await openai.chat.completions.create({
-  //   model: MODEL,
-  //   max_tokens: MAX_TOKENS,
-  //   ...
-  // })
+  const completion = await openai.chat.completions.create({
+    model: MODEL,
+    max_tokens: MAX_TOKENS,
+    response_format: { type: 'json_object' },
+    messages: [
+      {
+        role: 'system',
+        content: `Jesteś asystentem klasyfikacji wiadomości dla polskich firm.
+Sklasyfikuj wiadomość klienta i wygeneruj zwięzły szkic odpowiedzi.
 
-  // TODO: Sparsuj odpowiedź i zwróć ClassifyResponse
+Zwróć JSON z dokładnie tymi polami:
+- category: "zamówienie" | "pytanie" | "reklamacja" | "spam"
+- priority: "high" | "medium" | "low"
+- draft_reply: gotowy szkic odpowiedzi po polsku, dopasowany tonem do firmy i kategorii (max 2 zdania)
+- confidence: liczba 0-1 wyrażająca pewność klasyfikacji
 
-  return NextResponse.json({ error: 'Not implemented' }, { status: 501 })
+Zasady priorytetu:
+- high: reklamacje, pilne zamówienia, problemy wymagające natychmiastowej reakcji
+- medium: standardowe zamówienia, pytania o produkty/usługi
+- low: ogólne pytania informacyjne, spam`,
+      },
+      {
+        role: 'user',
+        content: `Firma: ${body.company}\nWiadomość klienta: ${body.message}`,
+      },
+    ],
+  })
+
+  const raw = completion.choices[0]?.message?.content ?? ''
+  const parsed = JSON.parse(raw) as ClassifyResponse
+
+  const confidence = Math.min(1, Math.max(0, Number(parsed.confidence) || 0))
+
+  return NextResponse.json({
+    category: parsed.category,
+    priority: parsed.priority,
+    draft_reply: parsed.draft_reply,
+    confidence,
+  })
 }
